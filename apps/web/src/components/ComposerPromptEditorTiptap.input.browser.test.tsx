@@ -23,6 +23,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { maskBroadcastText } from "~/hooks/useBroadcastMode";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { act, fakeTimers, render } from "../../test/render";
 
@@ -436,6 +437,34 @@ it.each([
     editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
   });
   expect(serializeEditorDoc(editor.state.doc).value).toBe(pasted);
+});
+
+it("masks a pasted address in broadcast mode and accepts the next keystroke", async () => {
+  await using screen = await mountEditor("");
+  const { editor } = screen;
+  const stop = maskBroadcastText(document);
+  using _mask = { [Symbol.dispose]: () => stop?.() };
+  // A loop between ProseMirror and the mask starves even the test timeout.
+  const limit = 20;
+  let batches = 0;
+  const guard = new MutationObserver(() => {
+    if (++batches === limit) stop?.();
+  });
+  guard.observe(editor.view.dom, { childList: true, subtree: true });
+  using _guard = { [Symbol.dispose]: () => guard.disconnect() };
+
+  await act(async () => {
+    editor.view.focus();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "127.0.0.1/8");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  await userEvent.keyboard("x");
+  expect(batches).toBeLessThan(limit);
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("127.0.0.1/8x");
+  const [address] = CSS.highlights.get("broadcast") ?? [];
+  expect(address?.startContainer).toBe(editor.view.dom.querySelector("p")?.firstChild);
+  expect(address).toMatchObject({ startOffset: 0, endOffset: "127.0.0.1".length });
 });
 
 // Pasted lines land as if typed: the first continues the caret's line, the last runs into the text after it.

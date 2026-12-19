@@ -53,7 +53,7 @@ export function maskBroadcastText(doc: Document) {
   sheet.replaceSync(broadcastCss);
   const observers = new Map<Document | ShadowRoot, MutationObserver>();
   type MaskedRange = { range: StaticRange; owner: Element | null };
-  const ranges = new Map<Node, MaskedRange[]>();
+  const masks = new Map<Node, MaskedRange[] | Animation>();
 
   // Rich text and syntax highlighting can split a single credential across inline spans.
   const dirty = new Set<Node>();
@@ -63,22 +63,36 @@ export function maskBroadcastText(doc: Document) {
     dirty.add(block || container);
   }
 
-  function clearRanges(root: Node) {
-    for (const { range, owner } of ranges.get(root) ?? []) {
+  function clearMask(root: Node) {
+    const painted = masks.get(root);
+    if (!painted) return;
+    masks.delete(root);
+    if (!Array.isArray(painted)) {
+      painted.cancel();
+      return;
+    }
+    for (const { range, owner } of painted) {
       mask?.delete(range);
       owner?.removeAttribute("data-broadcast-highlight");
     }
-    ranges.delete(root);
   }
 
   function flush() {
-    for (const root of dirty) clearRanges(root);
+    for (const root of dirty) clearMask(root);
     for (const root of dirty) {
       if (!root.isConnected) continue;
       const { text, parts } = inlineText(root);
       if (!mask) {
-        if (isElementOfAnyWindow(root) && !root.matches("input, textarea")) {
-          root.toggleAttribute("data-broadcast-mask", text.search(sensitive) >= 0);
+        if (!isElementOfAnyWindow(root) || root.matches("input, textarea")) continue;
+        const matched = text.search(sensitive) >= 0;
+        if (!root.closest(".ProseMirror")) {
+          root.toggleAttribute("data-broadcast-mask", matched);
+        } else if (matched) {
+          // A zero-duration effect applies the same clip without writing a style attribute.
+          masks.set(
+            root,
+            root.animate({ clipPath: "inset(50%)", pointerEvents: "none" }, { fill: "forwards" }),
+          );
         }
         continue;
       }
@@ -97,8 +111,10 @@ export function maskBroadcastText(doc: Document) {
               endOffset: Math.min(part.end, end) - part.start,
             });
             mask.add(range);
-            const owner =
+            const parent =
               part.node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+            // ProseMirror replaces a paragraph on attribute changes, triggering another scan.
+            const owner = parent?.closest(".ProseMirror") ? null : parent;
             owner?.toggleAttribute("data-broadcast-highlight", true);
             painted.push({ range, owner });
           }
@@ -106,7 +122,7 @@ export function maskBroadcastText(doc: Document) {
           index++;
         }
       }
-      if (painted.length) ranges.set(root, painted);
+      if (painted.length) masks.set(root, painted);
     }
     dirty.clear();
   }
@@ -127,7 +143,7 @@ export function maskBroadcastText(doc: Document) {
     while (node) {
       if (node.nodeType === Node.TEXT_NODE) queue(node.parentNode);
       else if (isElementOfAnyWindow(node)) {
-        if (ranges.has(node)) dirty.add(node);
+        if (masks.has(node)) dirty.add(node);
         scanField(node);
         const shadow = node.shadowRoot;
         if (shadow && node.isConnected && !observers.has(shadow)) observe(shadow);
@@ -188,7 +204,7 @@ export function maskBroadcastText(doc: Document) {
   flush();
   return () => {
     for (const root of observers.keys()) disconnect(root);
-    for (const root of ranges.keys()) clearRanges(root);
+    for (const root of masks.keys()) clearMask(root);
     registry?.delete("broadcast");
   };
 }
