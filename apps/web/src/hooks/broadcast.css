@@ -18,6 +18,11 @@
     background-color: Canvas;
   }
 
+  /* Syntax highlighting sets inline colors for the app theme. */
+  .ProseMirror pre code span {
+    color: CanvasText !important;
+  }
+
   :where([data-broadcast-highlight]) > :not([data-broadcast-highlight], .ProseMirror) {
     forced-color-adjust: auto;
   }
